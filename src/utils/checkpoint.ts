@@ -792,4 +792,37 @@ export class CheckpointManager {
     });
   }
 
+  // ============================
+  // Recalibration
+  // ============================
+
+  /**
+   * Recalibrate global counters against actual data held in the store.
+   *
+   * Call once on gateway startup to fix counter drift that accumulates when
+   * memory-cleaner deletes records from JSONL/SQLite but never decrements the
+   * checkpoint counters (`total_memories_extracted`, `l0_conversations_count`).
+   * Returns the corrected values, or undefined when store is unavailable.
+   */
+  async recalibrate(store?: IMemoryStore): Promise<{ total_memories_extracted: number; l0_conversations_count: number } | undefined> {
+    if (!store) return undefined;
+    let actualL1: number, actualL0: number;
+    try {
+      [actualL1, actualL0] = await Promise.all([store.countL1(), store.countL0()]);
+    } catch (err) {
+      this.logger.info(
+        `[checkpoint] recalibrate skipped: ${err instanceof Error ? err.message : err}`,
+      );
+      return undefined;
+    }
+    await this.mutate((cp) => {
+      cp.total_memories_extracted = actualL1;
+      cp.l0_conversations_count = actualL0;
+    });
+    this.logger.info(
+      `[checkpoint] recalibrate: total_memories_extracted=${actualL1}, l0_conversations_count=${actualL0}`,
+    );
+    return { total_memories_extracted: actualL1, l0_conversations_count: actualL0 };
+  }
+
 }
