@@ -640,13 +640,53 @@ export class CheckpointManager {
   }
 
   /**
-   * Reconcile aggregate checkpoint counters with counts from the actual store.
+   * Reconcile aggregate checkpoint counters with the actual store contents
+   * OR with already-counted numbers, depending on the argument shape.
    *
-   * These counters are incremented on capture/extraction, but cleanup paths can
-   * remove rows from JSONL/SQLite later. Recalibration keeps status reporting
-   * and persona thresholds from drifting upward forever.
+   * Two overloads are supported:
+   *
+   * 1. **Store form** — pass an `IMemoryStore` (or a `{ countL1, countL0 }`):
+   *    This calls `store.countL1()` and `store.countL0()`, then writes the
+   *    resulting `{ total_memories_extracted, l0_conversations_count }` into
+   *    the checkpoint. Returns those counts, or `undefined` when no store
+   *    was supplied or the store threw. This is the form used by
+   *    `checkpoint.test.ts` and is the simplest API for "fix drift" callers.
+   *
+   * 2. **Counts form** — pass a `CheckpointRecalibrationCounts` object:
+   *    Already-counted, per-field reconciliation. Used by the standalone
+   *    `recalibrateCheckpointFromStore()` helper when local JSONL shard stats
+   *    are available and need cursor-by-cursor repair. Returns void.
+   *
+   * The two forms are distinguished by argument shape: anything with a
+   * `countL1` or `countL0` function (or array of them) is treated as a store;
+   * everything else is treated as a counts object. Both store form and counts
+   * form are non-blocking replacements for callers; this overload unifies the
+   * split API introduced by the recalibrate-counter-drift fix.
    */
-  async recalibrate(counts: CheckpointRecalibrationCounts): Promise<void> {
+  async recalibrate(
+    arg?: CheckpointRecalibrationCounts | (Pick<IMemoryStore, "countL1" | "countL0"> & object),
+  ): Promise<void | { total_memories_extracted: number; l0_conversations_count: number }> {
+    // Form dispatch ------------------------------------------------------
+    // Store-shaped: anything that exposes countL1/countL0 methods counts as a store.
+    // Counts-shaped: anything else (an object with l0ConversationsCount / totalProcessed / etc.)
+    const looksLikeStore =
+      !!arg &&
+      typeof (arg as { countL1?: unknown }).countL1 === "function" &&
+      typeof (arg as { countL0?: unknown }).countL0 === "function";
+
+    if (looksLikeStore) {
+      const store = arg as Pick<IMemoryStore, "countL1" | "countL0">;
+      return this.recalibrateFromStore(store as IMemoryStore);
+    }
+
+    if (!arg) {
+      // No-arg call mirrors the store-form no-op: do nothing, return undefined,
+      // and don't create a checkpoint file.
+      return undefined;
+    }
+
+    // Counts-shaped fallthrough -----------------------------------------
+    const counts = arg as CheckpointRecalibrationCounts;
     const l0ConversationsCount = normalizeOptionalCount(counts.l0ConversationsCount);
     const totalProcessed = normalizeOptionalCount(counts.totalProcessed);
     const maxL0Timestamp = normalizeOptionalCount(counts.maxL0Timestamp);
@@ -701,6 +741,7 @@ export class CheckpointManager {
       `total_memories_extracted=${cp.total_memories_extracted}, ` +
       `memories_since_last_persona=${cp.memories_since_last_persona}`,
     );
+    return undefined;
   }
 
   // ============================
