@@ -697,7 +697,7 @@ export async function createPipeline(opts: PipelineFactoryOptions): Promise<Pipe
   const { vectorStore, embeddingService } = stores;
 
   // Recalibrate counters against actual store data to fix drift after cleanup
-  await new CheckpointManager(pluginDataDir, logger).recalibrate(vectorStore);
+  await new CheckpointManager(pluginDataDir, logger).recalibrateFromStore(vectorStore);
 
   // Create pipeline manager
   const scheduler = createPipelineManager(cfg, logger, sessionFilter);
